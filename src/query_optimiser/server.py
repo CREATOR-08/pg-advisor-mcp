@@ -25,7 +25,7 @@ register_db_resources(mcp)
 # register mcp prompts
 register_prompts(mcp)
 
-app = mcp.http_app(path="/mcp", stateless_http=True)
+app = mcp.http_app(path="/", stateless_http=True)
 
 
 # if __name__ == "__main__":
