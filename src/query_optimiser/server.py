@@ -42,7 +42,7 @@ register_prompts(mcp)
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-async def main():
+async def _run_server():
     """
     Dual-Transport Entrypoint:
     - If running on FastMCP Cloud / Render (where PORT or --remote is set) -> Runs as Remote HTTP/SSE.
@@ -53,11 +53,16 @@ async def main():
     if is_remote:
         port = int(os.getenv("PORT", 8000))
         host = os.getenv("HOST", "0.0.0.0")
-        print(f"🌐 Starting Remote HTTP/SSE Server on http://{host}:{port}/mcp ...")
+        print(f"🌐 Starting Remote HTTP/SSE Server on http://{host}:{port}/sse ...")
         await mcp.run_async(transport="sse", host=host, port=port)
     else:
         # Standard local stdio mode (used by Claude Desktop and uvx)
         await mcp.run_async(transport="stdio")
 
+
+def main():
+    asyncio.run(_run_server())
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

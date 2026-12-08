@@ -26,6 +26,10 @@ async def get_readonly_connection(user_db_url: str | None = None):
         )
 
     conn = await psycopg.AsyncConnection.connect(target_url, autocommit=True)
-    await conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;")
-    await conn.execute("SET statement_timeout = 5000;")
+    try:
+        await conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;")
+        await conn.execute("SET statement_timeout = 5000;")
+    except Exception:
+        await conn.close()
+        raise
     return conn

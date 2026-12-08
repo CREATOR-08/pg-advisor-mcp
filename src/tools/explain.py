@@ -7,23 +7,180 @@ from sqlglot import exp
 from db.connection import get_readonly_connection
 
 
+_TRUNCATE_NODE_TYPES = tuple(
+    node_type
+    for node_type in (getattr(exp, "Truncate", None), getattr(exp, "TruncateTable", None))
+    if node_type is not None
+)
+
+
+def _quote_identifier(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
 def register_explain_tools(mcp: FastMCP):
     @mcp.tool()
     async def explain_query_plan(sql_query: str, database_url: str | None = None) -> str:
-        """Runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on a SELECT query and rolls back."""
-        clean_query = sql_query.strip().lower()
-        if not clean_query.startswith("select") and not clean_query.startswith("with"):
+        """Runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on a read-only SELECT query."""
+        try:
+            statements = sqlglot.parse(sql_query, read="postgres")
+        except Exception as e:
+            return f"Error: Invalid SQL syntax: {str(e)}"
+
+        if len(statements) != 1 or statements[0] is None:
+            return "Error: Exactly one SQL query is required."
+
+        parsed = statements[0]
+        forbidden_nodes = (
+            exp.Insert,
+            exp.Update,
+            exp.Delete,
+            exp.Drop,
+            exp.Alter,
+            exp.Create,
+            *_TRUNCATE_NODE_TYPES,
+            exp.Command,
+        )
+        if not isinstance(parsed, exp.Select) or any(
+            isinstance(node, forbidden_nodes) for node in parsed.walk()
+        ):
             return "Error: Only SELECT queries are permitted for performance analysis."
 
         conn = await get_readonly_connection(database_url)
         try:
-            async with conn.cursor() as cur:
-                await cur.execute(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql_query}")
-                plan = (await cur.fetchone())[0]
-                return json.dumps(plan, indent=2)
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute("SET LOCAL transaction_read_only = on;")
+                    await cur.execute(
+                        f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql_query}"
+                    )
+                    plan = (await cur.fetchone())[0]
+            return json.dumps(plan, indent=2)
         except Exception as e:
             await conn.rollback()
             return f"Execution failed: {str(e)}"
+        finally:
+            await conn.close()
+
+    @mcp.tool()
+    async def simulate_hypothetical_index(
+        sql_query: str, index_ddl: str, database_url: str | None = None
+    ) -> dict:
+        """Estimates a read-only query's plan with a HypoPG hypothetical index."""
+        try:
+            statements = sqlglot.parse(sql_query, read="postgres")
+        except Exception as e:
+            return {"error": f"Invalid SQL syntax: {str(e)}"}
+
+        if len(statements) != 1 or statements[0] is None:
+            return {"error": "Exactly one SQL query is required."}
+
+        parsed_query = statements[0]
+        forbidden_nodes = (
+            exp.Insert,
+            exp.Update,
+            exp.Delete,
+            exp.Drop,
+            exp.Alter,
+            exp.Create,
+            *_TRUNCATE_NODE_TYPES,
+            exp.Command,
+        )
+        if not isinstance(parsed_query, exp.Select) or any(
+            isinstance(node, forbidden_nodes) for node in parsed_query.walk()
+        ):
+            return {"error": "Only SELECT queries are permitted for performance analysis."}
+
+        try:
+            index_statements = sqlglot.parse(index_ddl, read="postgres")
+        except Exception as e:
+            return {"error": f"Invalid index SQL syntax: {str(e)}"}
+
+        if (
+            len(index_statements) != 1
+            or index_statements[0] is None
+            or not isinstance(index_statements[0], exp.Create)
+            or (index_statements[0].kind or "").upper() != "INDEX"
+        ):
+            return {"error": "Exactly one CREATE INDEX statement is required."}
+
+        parsed_index = index_statements[0]
+        parsed_index.set("concurrently", False)
+        cleaned_index_ddl = parsed_index.sql(dialect="postgres")
+
+        conn = await get_readonly_connection(database_url)
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'hypopg');"
+                )
+                if not (await cur.fetchone())[0]:
+                    return {
+                        "error": "HypoPG extension is not installed on this database.",
+                        "setup_hint": (
+                            "Run 'CREATE EXTENSION IF NOT EXISTS hypopg;' as a "
+                            "superuser/admin on the target database."
+                        ),
+                    }
+
+                try:
+                    await cur.execute(f"EXPLAIN (FORMAT JSON) {sql_query}")
+                    baseline_plan = (await cur.fetchone())[0]
+                    baseline_root = baseline_plan[0]["Plan"]
+                    baseline_total_cost = float(baseline_root["Total Cost"])
+                    baseline_node_type = baseline_root["Node Type"]
+
+                    await cur.execute(
+                        "SELECT indexrelid, indexname FROM hypopg_create_index(%s);",
+                        (cleaned_index_ddl,),
+                    )
+                    index_row = await cur.fetchone()
+                    if index_row is None:
+                        raise RuntimeError("HypoPG did not return the hypothetical index.")
+                    hypo_index_name = str(index_row[1])
+
+                    await cur.execute(f"EXPLAIN (FORMAT JSON) {sql_query}")
+                    projected_plan = (await cur.fetchone())[0]
+                    projected_root = projected_plan[0]["Plan"]
+                    projected_total_cost = float(projected_root["Total Cost"])
+                    projected_node_type = projected_root["Node Type"]
+
+                    cost_reduction_pct = (
+                        round(
+                            (
+                                (baseline_total_cost - projected_total_cost)
+                                / baseline_total_cost
+                            )
+                            * 100,
+                            2,
+                        )
+                        if baseline_total_cost > 0
+                        else 0.0
+                    )
+                    index_utilized = (
+                        hypo_index_name in json.dumps(projected_plan)
+                        and projected_total_cost < baseline_total_cost
+                    )
+
+                    return {
+                        "index_utilized": index_utilized,
+                        "hypothetical_index_name": hypo_index_name,
+                        "baseline_plan_root": baseline_node_type,
+                        "projected_plan_root": projected_node_type,
+                        "baseline_total_cost": baseline_total_cost,
+                        "projected_total_cost": projected_total_cost,
+                        "cost_reduction_percentage": cost_reduction_pct,
+                        "verdict": (
+                            "Index is expected to improve the query plan."
+                            if index_utilized
+                            else "Index is not expected to improve the query plan."
+                        ),
+                        "projected_plan": projected_plan,
+                    }
+                finally:
+                    await cur.execute("SELECT hypopg_reset();")
+        except Exception as e:
+            return {"error": f"Execution failed: {str(e)}"}
         finally:
             await conn.close()
 
@@ -33,25 +190,65 @@ def register_explain_tools(mcp: FastMCP):
         Scans a DDL migration (CREATE INDEX, ALTER TABLE, etc.) for destructive
         table-locking anti-patterns before running it in production.
         """
-        statement = ddl_statement.strip().lower()
+        try:
+            statements = sqlglot.parse(ddl_statement, read="postgres")
+        except Exception as e:
+            return {
+                "safe_for_zero_downtime": False,
+                "detected_risks": [f"Invalid SQL syntax: {str(e)}"],
+                "recommendations": [],
+            }
+
+        if not any(statement is not None for statement in statements):
+            return {
+                "safe_for_zero_downtime": False,
+                "detected_risks": ["No SQL statement provided."],
+                "recommendations": [],
+            }
+
         risks = []
         recommendations = []
 
-        if "create index" in statement and "concurrently" not in statement:
-            risks.append("CREATE INDEX without CONCURRENTLY blocks all writes (INSERT/UPDATE/DELETE) on the table.")
-            recommendations.append("Use 'CREATE INDEX CONCURRENTLY ...' instead to avoid locking the table.")
+        for statement in statements:
+            if statement is None:
+                continue
 
-        if "add column" in statement and "not null" in statement and "default" not in statement:
-            risks.append("Adding a NOT NULL column without a DEFAULT will fail on tables with existing rows.")
-            recommendations.append("Add the column as nullable first, backfill data in batches, then add NOT NULL constraint.")
+            for create in statement.find_all(exp.Create):
+                if (
+                    str(create.args.get("kind", "")).upper() == "INDEX"
+                    and not create.args.get("concurrently")
+                ):
+                    risks.append("CREATE INDEX without CONCURRENTLY blocks all writes (INSERT/UPDATE/DELETE) on the table.")
+                    recommendations.append("Use 'CREATE INDEX CONCURRENTLY ...' instead to avoid locking the table.")
 
-        if "rename column" in statement or "rename to" in statement:
-            risks.append("Renaming objects immediately breaks active application queries and running microservices.")
-            recommendations.append("Use the Expand-Contract pattern (add new column, sync data, then drop old column later).")
+            for alter in statement.find_all(exp.Alter):
+                for action in alter.args.get("actions") or []:
+                    if isinstance(action, exp.ColumnDef):
+                        constraints = action.args.get("constraints") or []
+                        constraint_kinds = [constraint.args.get("kind") for constraint in constraints]
+                        has_not_null = any(
+                            isinstance(kind, exp.NotNullColumnConstraint)
+                            for kind in constraint_kinds
+                        )
+                        has_default = any(
+                            isinstance(kind, exp.DefaultColumnConstraint)
+                            for kind in constraint_kinds
+                        )
+                        if has_not_null and not has_default:
+                            risks.append("Adding a NOT NULL column without a DEFAULT will fail on tables with existing rows.")
+                            recommendations.append("Add the column as nullable first, backfill data in batches, then add NOT NULL constraint.")
 
-        if statement.startswith("drop table"):
-            risks.append("Irreversible data deletion with ACCESS EXCLUSIVE lock.")
-            recommendations.append("Confirm backup exists and consider renaming table to '_deprecated' first.")
+                if any(
+                    isinstance(node, (exp.RenameColumn, exp.AlterRename))
+                    for node in alter.walk()
+                ):
+                    risks.append("Renaming objects immediately breaks active application queries and running microservices.")
+                    recommendations.append("Use the Expand-Contract pattern (add new column, sync data, then drop old column later).")
+
+            for drop in statement.find_all(exp.Drop):
+                if str(drop.args.get("kind", "")).upper() == "TABLE":
+                    risks.append("Irreversible data deletion with ACCESS EXCLUSIVE lock.")
+                    recommendations.append("Confirm backup exists and consider renaming table to '_deprecated' first.")
 
         is_safe = len(risks) == 0
         return {
@@ -73,9 +270,13 @@ def register_explain_tools(mcp: FastMCP):
                     """
                     SELECT
                         c.conrelid::regclass AS child_table,
+                        child_ns.nspname AS child_schema,
+                        child_rel.relname AS child_table_name,
                         a.attname AS fk_column,
                         c.confrelid::regclass AS referenced_parent_table
                     FROM pg_constraint c
+                    JOIN pg_class child_rel ON child_rel.oid = c.conrelid
+                    JOIN pg_namespace child_ns ON child_ns.oid = child_rel.relnamespace
                     JOIN pg_attribute a
                       ON a.attrelid = c.conrelid
                      AND a.attnum = ANY(c.conkey)
@@ -84,22 +285,32 @@ def register_explain_tools(mcp: FastMCP):
                           SELECT 1
                           FROM pg_index i
                           WHERE i.indrelid = c.conrelid
-                            AND a.attnum = ANY(i.indkey)
+                            AND i.indkey[0] = a.attnum
                       )
-                    ORDER BY child_table;
+                    ORDER BY child_ns.nspname, child_rel.relname;
                     """
                 )
                 unindexed_fks = []
                 for row in await cur.fetchall():
                     child = str(row[0])
-                    col = str(row[1])
-                    parent = str(row[2])
+                    child_schema = str(row[1])
+                    child_name = str(row[2])
+                    col = str(row[3])
+                    parent = str(row[4])
+                    index_name = _quote_identifier(f"idx_{child_name}_{col}")
+                    quoted_table = (
+                        f"{_quote_identifier(child_schema)}."
+                        f"{_quote_identifier(child_name)}"
+                    )
                     unindexed_fks.append(
                         {
                             "child_table": child,
                             "foreign_key_column": col,
                             "parent_table": parent,
-                            "suggested_sql": f"CREATE INDEX CONCURRENTLY idx_{child}_{col} ON {child} ({col});",
+                            "suggested_sql": (
+                                f"CREATE INDEX CONCURRENTLY {index_name} ON "
+                                f"{quoted_table} ({_quote_identifier(col)});"
+                            ),
                         }
                     )
                 return unindexed_fks
@@ -162,7 +373,7 @@ def register_explain_tools(mcp: FastMCP):
                           AND c.conrelid = %s::regclass
                           AND NOT EXISTS (
                               SELECT 1 FROM pg_index i
-                              WHERE i.indrelid = c.conrelid AND a.attnum = ANY(i.indkey)
+                              WHERE i.indrelid = c.conrelid AND i.indkey[0] = a.attnum
                           );
                         """,
                         (f"public.{t_name}",),
@@ -183,7 +394,12 @@ def register_explain_tools(mcp: FastMCP):
                                 else "Balanced index usage."
                             ),
                             "actionable_fix": [
-                                f"CREATE INDEX CONCURRENTLY idx_{t_name}_{col} ON {t_name} ({col});"
+                                (
+                                    f"CREATE INDEX CONCURRENTLY "
+                                    f"{_quote_identifier(f'idx_{t_name}_{col}')} ON "
+                                    f"{_quote_identifier('public')}.{_quote_identifier(t_name)} "
+                                    f"({_quote_identifier(col)});"
+                                )
                                 for col in missing_fk_cols
                             ],
                         }
