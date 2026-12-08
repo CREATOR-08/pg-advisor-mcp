@@ -58,3 +58,29 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.bak
+
+.vercel
+vc
+vc.cmd
+# Python virtual environments & bytecode
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Node / local Vercel CLI artifacts
+node_modules/
+.vercel/
+npm-debug.log*
+
+# Environment secrets & OS files
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

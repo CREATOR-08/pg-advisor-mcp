@@ -23,3 +23,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/query_optimiser", "src/db", "src/resources", "src/tools", "src/prompts"]
+
+[tool.vercel]
+entrypoint = "src.query_optimiser.server:app"
