@@ -25,6 +25,8 @@ register_db_resources(mcp)
 # register mcp prompts
 register_prompts(mcp)
 
+app = mcp.http_app(path="/mcp", stateless_http=True)
+
 
 # if __name__ == "__main__":
 #     if sys.platform == "win32":
@@ -32,8 +34,8 @@ register_prompts(mcp)
 
 #     port = int(os.getenv("PORT", 8000))
 #     host = os.getenv("HOST", "0.0.0.0")
-#     print(f" Starting Remote MCP Server on http://{host}:{port}/sse ...")
-#     asyncio.run(mcp.run_async(transport="sse", host=host, port=port))
+#     print(f" Starting Remote MCP Server on http://{host}:{port}/mcp ...")
+#     asyncio.run(mcp.run_async(transport="streamable-http", host=host, port=port, stateless_http=True))
 
 
 
@@ -45,7 +47,7 @@ if sys.platform == "win32":
 async def _run_server():
     """
     Dual-Transport Entrypoint:
-    - If running on FastMCP Cloud / Render (where PORT or --remote is set) -> Runs as Remote HTTP/SSE.
+    - If running remotely (where PORT or --remote is set) -> Runs as stateless Streamable HTTP.
     - If running locally via uvx / Claude Desktop -> Runs as Local Stdio.
     """
     is_remote = "--remote" in sys.argv or "PORT" in os.environ
@@ -53,8 +55,13 @@ async def _run_server():
     if is_remote:
         port = int(os.getenv("PORT", 8000))
         host = os.getenv("HOST", "0.0.0.0")
-        print(f"🌐 Starting Remote HTTP/SSE Server on http://{host}:{port}/sse ...")
-        await mcp.run_async(transport="sse", host=host, port=port)
+        print(f"🌐 Starting Remote Streamable HTTP Server on http://{host}:{port}/mcp ...")
+        await mcp.run_async(
+            transport="streamable-http",
+            host=host,
+            port=port,
+            stateless_http=True,
+        )
     else:
         # Standard local stdio mode (used by Claude Desktop and uvx)
         await mcp.run_async(transport="stdio")
