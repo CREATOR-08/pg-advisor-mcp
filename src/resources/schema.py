@@ -1,4 +1,7 @@
+from typing import Annotated
+
 from fastmcp import FastMCP
+from pydantic import Field
 
 from db.connection import get_readonly_connection
 
@@ -24,8 +27,12 @@ def register_db_resources(mcp: FastMCP):
             await conn.close()
 
     @mcp.resource("postgres://schema/{table_name}")
-    async def get_table_schema(table_name: str) -> dict:
-        """Returns detailed column definitions, data types, and constraints for a table."""
+    async def get_table_schema(
+        table_name: Annotated[
+            str, Field(description="Name of a table in the public schema.")
+        ],
+    ) -> dict:
+        """Return a table's columns, data types, nullability, defaults, and key constraints."""
         conn = await get_readonly_connection()
         try:
             async with conn.cursor() as cur:
@@ -81,8 +88,12 @@ def register_db_resources(mcp: FastMCP):
             await conn.close()
 
     @mcp.resource("postgres://indexes/{table_name}")
-    async def get_table_indexes(table_name: str) -> list[dict]:
-        """Exposes all existing index definitions and DDL for a given table."""
+    async def get_table_indexes(
+        table_name: Annotated[
+            str, Field(description="Name of a table in the public schema.")
+        ],
+    ) -> list[dict]:
+        """Return the index names and PostgreSQL definitions for a table."""
         conn = await get_readonly_connection()
         try:
             async with conn.cursor() as cur:

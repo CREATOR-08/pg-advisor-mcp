@@ -1,11 +1,17 @@
-from fastmcp import FastMCP
+from typing import Annotated
 
+from fastmcp import FastMCP
+from pydantic import Field
 
 
 def register_prompts(mcp):
   @mcp.prompt()
-  def audit_query_performance(sql_query: str) -> str:
-      """Pre-engineered prompt instructing Claude to review an EXPLAIN plan."""
+  def audit_query_performance(
+      sql_query: Annotated[
+          str, Field(description="PostgreSQL SELECT query to audit for performance.")
+      ],
+  ) -> str:
+      """Guide a performance audit using query plans, schema inspection, and index testing."""
       return f"""
       Please perform a deep PostgreSQL performance audit for this query:
       ```sql
@@ -21,7 +27,7 @@ def register_prompts(mcp):
       """
   @mcp.prompt()
   def full_database_performance_checkup() -> str:
-      """Automated end-to-end database diagnostic workflow for Claude."""
+      """Guide a full database health and index review using the available tools."""
       return """
       You are an expert PostgreSQL Database Reliability Engineer.
       Please execute a full database health and performance checkup:

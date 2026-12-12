@@ -1,11 +1,25 @@
 import json
+from typing import Annotated
 
 import sqlglot
 from fastmcp import FastMCP
+from mcp_types import ToolAnnotations
+from pydantic import Field
 from sqlglot import exp
 
 from db.connection import get_readonly_connection
 
+
+READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+)
+
+_DATABASE_URL_DESCRIPTION = (
+    "Optional PostgreSQL URL override. When omitted, this uses the server's "
+    "DATABASE_URL, configured as the read-only demo database for the deployed service."
+)
 
 _TRUNCATE_NODE_TYPES = tuple(
     node_type
@@ -19,9 +33,16 @@ def _quote_identifier(identifier: str) -> str:
 
 
 def register_explain_tools(mcp: FastMCP):
-    @mcp.tool()
-    async def explain_query_plan(sql_query: str, database_url: str | None = None) -> str:
-        """Runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on a read-only SELECT query."""
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+    async def explain_query_plan(
+        sql_query: Annotated[
+            str, Field(description="One PostgreSQL SELECT statement to measure.")
+        ],
+        database_url: Annotated[
+            str | None, Field(description=_DATABASE_URL_DESCRIPTION)
+        ] = None,
+    ) -> str:
+        """Return the JSON execution plan for one read-only SELECT query."""
         try:
             statements = sqlglot.parse(sql_query, read="postgres")
         except Exception as e:
@@ -62,11 +83,19 @@ def register_explain_tools(mcp: FastMCP):
         finally:
             await conn.close()
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
     async def simulate_hypothetical_index(
-        sql_query: str, index_ddl: str, database_url: str | None = None
+        sql_query: Annotated[
+            str, Field(description="One PostgreSQL SELECT statement to compare.")
+        ],
+        index_ddl: Annotated[
+            str, Field(description="One CREATE INDEX statement to test with HypoPG.")
+        ],
+        database_url: Annotated[
+            str | None, Field(description=_DATABASE_URL_DESCRIPTION)
+        ] = None,
     ) -> dict:
-        """Estimates a read-only query's plan with a HypoPG hypothetical index."""
+        """Compare query plan costs before and after a temporary HypoPG index."""
         try:
             statements = sqlglot.parse(sql_query, read="postgres")
         except Exception as e:
@@ -184,11 +213,23 @@ def register_explain_tools(mcp: FastMCP):
         finally:
             await conn.close()
 
-    @mcp.tool()
-    async def check_migration_safety(ddl_statement: str, database_url: str | None = None) -> dict:
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+    async def check_migration_safety(
+        ddl_statement: Annotated[
+            str, Field(description="One or more PostgreSQL DDL statements to review.")
+        ],
+        database_url: Annotated[
+            str | None,
+            Field(
+                description=(
+                    f"{_DATABASE_URL_DESCRIPTION} This static analysis does not open "
+                    "a database connection, so the value is not used."
+                )
+            ),
+        ] = None,
+    ) -> dict:
         """
-        Scans a DDL migration (CREATE INDEX, ALTER TABLE, etc.) for destructive
-        table-locking anti-patterns before running it in production.
+        Find migration patterns that may block writes, fail, or cause downtime.
         """
         try:
             statements = sqlglot.parse(ddl_statement, read="postgres")
@@ -257,11 +298,14 @@ def register_explain_tools(mcp: FastMCP):
             "recommendations": recommendations,
         }
 
-    @mcp.tool()
-    async def find_missing_foreign_key_indexes(database_url: str | None = None) -> list[dict]:
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+    async def find_missing_foreign_key_indexes(
+        database_url: Annotated[
+            str | None, Field(description=_DATABASE_URL_DESCRIPTION)
+        ] = None,
+    ) -> list[dict]:
         """
-        Scans all foreign keys in the database and identifies which ones
-        lack an index on the child table, causing slow JOINs and table locks.
+        List foreign-key columns without an index whose leading column matches.
         """
         conn = await get_readonly_connection(database_url)
         try:
@@ -317,12 +361,23 @@ def register_explain_tools(mcp: FastMCP):
         finally:
             await conn.close()
 
-    @mcp.tool()
-    async def auto_recommend_indexes(table_name: str | None = None, database_url: str | None = None) -> list[dict]:
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+    async def auto_recommend_indexes(
+        table_name: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional public table name to inspect. If omitted, inspect up to "
+                    "five public tables with sequential scans."
+                )
+            ),
+        ] = None,
+        database_url: Annotated[
+            str | None, Field(description=_DATABASE_URL_DESCRIPTION)
+        ] = None,
+    ) -> list[dict]:
         """
-        Automated diagnostic tool: Identifies tables suffering from sequential scans,
-        inspects their existing indexes, and automatically generates recommended
-        CREATE INDEX CONCURRENTLY DDL statements without requiring manual resource lookups.
+        Summarize sequential-scan activity and suggest indexes for missing foreign-key indexes.
         """
         conn = await get_readonly_connection(database_url)
         recommendations = []
@@ -409,11 +464,23 @@ def register_explain_tools(mcp: FastMCP):
         finally:
             await conn.close()
 
-    @mcp.tool()
-    async def analyze_and_rewrite_query(sql_query: str, database_url: str | None = None) -> dict:
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+    async def analyze_and_rewrite_query(
+        sql_query: Annotated[
+            str, Field(description="A PostgreSQL query to inspect for common anti-patterns.")
+        ],
+        database_url: Annotated[
+            str | None,
+            Field(
+                description=(
+                    f"{_DATABASE_URL_DESCRIPTION} This static analysis does not open "
+                    "a database connection, so the value is not used."
+                )
+            ),
+        ] = None,
+    ) -> dict:
         """
-        Parses a SQL query's Abstract Syntax Tree (AST) to detect performance anti-patterns
-        (like SELECT *, unindexed subqueries, leading wildcards) and proposes optimized SQL rewrites.
+        Detect common SQL anti-patterns and return optimization suggestions.
         """
         issues = []
         suggestions = []
@@ -446,11 +513,14 @@ def register_explain_tools(mcp: FastMCP):
             "ast_representation": parsed.sql(pretty=True),
         }
 
-    @mcp.tool()
-    async def get_database_health_metrics(database_url: str | None = None) -> dict:
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+    async def get_database_health_metrics(
+        database_url: Annotated[
+            str | None, Field(description=_DATABASE_URL_DESCRIPTION)
+        ] = None,
+    ) -> dict:
         """
-        Inspects Neon database health: active vs idle connections, cache hit ratios,
-        and transaction rollback rates to detect system-level saturation.
+        Report active and idle connections and the user-table cache hit ratio.
         """
         conn = await get_readonly_connection(database_url)
         try:

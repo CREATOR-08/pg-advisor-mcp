@@ -2,6 +2,8 @@
 
 An autonomous PostgreSQL query optimization, index recommendation, and zero-downtime migration analysis server built on the **Model Context Protocol (MCP)**.
 
+[Read the developer guide](docs.md) for setup, all tool/resource/prompt schemas, and the deployed demo endpoint.
+
 `pg-advisor-mcp` connects AI agents (Claude Desktop, Cursor, VS Code Copilot, or any MCP-compatible client) directly to live PostgreSQL instances through a strictly guarded, read-only execution layer. It inspects `pg_catalog` telemetry, runs real `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plans, verifies hypothetical indexes without writing to disk via **`HypoPG`**, rewrites anti-pattern SQL via **`SQLGlot` AST parsing**, and audits DDL migrations for table-locking hazards.
 
 ---
