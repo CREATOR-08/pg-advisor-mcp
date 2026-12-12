@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "src/query_optimiser/server.py": {
-      "includeFiles": "docs.md"
+      "includeFiles": "{docs.md,src/query_optimiser/static/**}"
     }
   }
 }

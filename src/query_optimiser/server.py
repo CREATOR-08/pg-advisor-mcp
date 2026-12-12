@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastmcp import FastMCP
 from markdown_it import MarkdownIt
 from starlette.requests import Request
-from starlette.responses import HTMLResponse
+from starlette.responses import HTMLResponse, PlainTextResponse
 
 from prompts.audit import register_prompts
 from resources.schema import register_db_resources
@@ -31,10 +31,13 @@ register_prompts(mcp)
 
 @mcp.custom_route("/docs", methods=["GET"])
 async def documentation_page(_: Request) -> HTMLResponse:
-    """Render the project documentation as a readable, dark-themed HTML page."""
-    docs_path = Path(__file__).resolve().parents[2] / "docs.md"
-    markdown = docs_path.read_text(encoding="utf-8")
-    rendered = MarkdownIt("commonmark", {"html": False}).render(markdown)
+    """Render the interactive developer portal from the repository documentation."""
+    project_root = Path(__file__).resolve().parents[2]
+    static_root = Path(__file__).resolve().parent / "static"
+    markdown = (project_root / "docs.md").read_text(encoding="utf-8")
+    rendered = MarkdownIt("commonmark", {"html": False}).enable("table").render(markdown)
+    styles = (static_root / "docs.css").read_text(encoding="utf-8")
+    script = (static_root / "docs.js").read_text(encoding="utf-8")
     return HTMLResponse(
         f"""<!doctype html>
 <html lang="en">
@@ -42,27 +45,30 @@ async def documentation_page(_: Request) -> HTMLResponse:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>pg-advisor-mcp developer docs</title>
-  <style>
-    :root {{ color-scheme: dark; font-family: system-ui, sans-serif; }}
-    body {{ margin: 0; background: #10141d; color: #e6edf3; line-height: 1.65; }}
-    main {{ max-width: 960px; margin: 0 auto; padding: 2rem 1.25rem 5rem; }}
-    h1, h2, h3 {{ color: #f0f6fc; line-height: 1.25; margin-top: 2rem; }}
-    h1 {{ font-size: 2.25rem; }}
-    a {{ color: #79c0ff; }}
-    code {{ color: #d2a8ff; background: #1c2230; padding: .12rem .32rem; border-radius: 4px; }}
-    pre {{ overflow-x: auto; padding: 1rem; background: #161b22; border: 1px solid #30363d; border-radius: 8px; }}
-    pre code {{ padding: 0; background: transparent; color: inherit; }}
-    table {{ width: 100%; border-collapse: collapse; display: block; overflow-x: auto; }}
-    th, td {{ text-align: left; vertical-align: top; padding: .65rem .8rem; border: 1px solid #30363d; }}
-    th {{ background: #1c2230; color: #f0f6fc; }}
-    blockquote {{ margin-left: 0; padding: .2rem 1rem; border-left: 3px solid #58a6ff; color: #b1bac4; }}
-    hr {{ border: 0; border-top: 1px solid #30363d; margin: 2rem 0; }}
-  </style>
+  <title>pg-advisor-mcp — Developer Portal</title>
+  <style>{styles}</style>
 </head>
-<body><main>{rendered}</main></body>
+<body>
+  <button class="mobile-menu-toggle" type="button" aria-label="Open documentation menu" aria-expanded="false">☰</button>
+  <div class="sidebar-backdrop" hidden></div>
+  <aside class="sidebar" aria-label="Documentation navigation">
+    <a class="brand" href="#top"><span class="brand-mark">pg</span><span>pg-advisor<span class="brand-muted">.mcp</span></span></a>
+    <label class="filter-label" for="docs-filter">Quick filter</label>
+    <input id="docs-filter" class="docs-filter" type="search" placeholder="Find a tool or section…" autocomplete="off">
+    <nav id="docs-navigation"></nav>
+    <div class="sidebar-footer">PostgreSQL · MCP · FastMCP</div>
+  </aside>
+  <main id="top" class="docs-main">{rendered}</main>
+  <script>{script}</script>
+</body>
 </html>"""
     )
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health_check(_: Request) -> PlainTextResponse:
+    """Report that the web process is responding without connecting to PostgreSQL."""
+    return PlainTextResponse("ok")
 
 
 app = mcp.http_app(path="/mcp", stateless_http=True)
